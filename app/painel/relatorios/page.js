@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { carregarFichaComCustos, aplicarCustoDaFicha } from "@/lib/custos";
 import { redirect } from "next/navigation";
 import { obterSessao } from "@/lib/sessao";
 import { nomeDaForma, ordemDaForma } from "@/lib/formasPagamento";
@@ -67,7 +68,13 @@ export default async function RelatoriosPage({ searchParams }) {
         ])
       : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }];
 
-  const custoProduto = new Map((produtos ?? []).map((p) => [p.id, p.custo ?? 0]));
+  // Produto sem custo cadastrado usa o custo da ficha técnica (insumos).
+  const custoPelaFicha = produtos?.length
+    ? await carregarFichaComCustos(supabase)
+    : new Map();
+  const custoProduto = new Map(
+    aplicarCustoDaFicha(produtos ?? [], custoPelaFicha).map((p) => [p.id, p.custo ?? 0])
+  );
   const custoCombo = new Map((combos ?? []).map((c) => [c.id, c.custo ?? 0]));
 
   const totalVendido = (pedidos ?? []).reduce((s, p) => s + p.total, 0);

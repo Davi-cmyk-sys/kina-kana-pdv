@@ -1,3 +1,5 @@
+import { carregarFichaComCustos, aplicarCustoDaFicha } from "@/lib/custos";
+
 // Busca e soma os números da tela de Gráficos. Tudo é contado no fuso da
 // loja (Fortaleza, UTC-3): o servidor roda em UTC, e sem isso as vendas
 // depois das 21h cairiam no dia seguinte e as horas sairiam 3h adiantadas.
@@ -113,7 +115,7 @@ export async function carregarDados(supabase, { de, ate }) {
   const inicioUtc = inicioDoDiaUtc(de);
   const fimUtc = inicioDoDiaUtc(somarDias(ate, 1));
 
-  const [pedidos, itens, pagamentos, produtosR, combosR, categoriasR] =
+  const [pedidos, itens, pagamentos, produtosR, combosR, categoriasR, custoPelaFicha] =
     await Promise.all([
       buscarTudo(() =>
         supabase
@@ -147,6 +149,7 @@ export async function carregarDados(supabase, { de, ate }) {
       supabase.from("produtos").select("id, codigo, nome, custo, categoria_id"),
       supabase.from("combos").select("id, nome, custo"),
       supabase.from("categorias").select("id, nome, icone, ordem"),
+      carregarFichaComCustos(supabase),
     ]);
 
   return montarResumo({
@@ -157,7 +160,7 @@ export async function carregarDados(supabase, { de, ate }) {
     pedidos,
     itens,
     pagamentos,
-    produtos: produtosR.data ?? [],
+    produtos: aplicarCustoDaFicha(produtosR.data ?? [], custoPelaFicha),
     combos: combosR.data ?? [],
     categorias: categoriasR.data ?? [],
   });

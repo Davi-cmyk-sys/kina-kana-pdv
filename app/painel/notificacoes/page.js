@@ -11,6 +11,7 @@ const ICONES_TIPO = {
   caixa_fechado: "💰",
   caixa_aprovado: "✅",
   caixa_reprovado: "⚠️",
+  mesa: "🪑",
   compra_solicitada: "🛒",
 };
 

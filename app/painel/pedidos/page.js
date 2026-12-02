@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { obterSessao } from "@/lib/sessao";
 import { nomeDaForma } from "@/lib/formasPagamento";
@@ -54,7 +55,7 @@ export default async function PedidosPage({ searchParams }) {
     supabase
       .from("pedidos")
       .select(
-        "id, numero_senha, data_referencia, status, subtotal, desconto, desconto_motivo, total, criado_em"
+        "id, numero_senha, data_referencia, status, subtotal, desconto, desconto_motivo, total, criado_em, mesa_numero, cliente_nome"
       )
       .order("criado_em", { ascending: false }),
     supabase
@@ -89,7 +90,7 @@ export default async function PedidosPage({ searchParams }) {
         <p className="mt-1 text-sm text-[#5b6b5c]">
           Histórico de tudo que já foi vendido — data, horário, itens e forma
           de pagamento de cada pedido. O pagamento agora é feito direto na
-          tela "Novo Pedido", na hora de fechar a venda.
+          tela "Venda rápida" (ou no fechamento da mesa), na hora de fechar a venda.
         </p>
 
         {erro && (
@@ -155,6 +156,12 @@ export default async function PedidosPage({ searchParams }) {
                     <div>
                       <p className="text-sm font-semibold text-[#1c2a1f]">
                         Pedido nº {pedido.numero_senha}
+                        {pedido.mesa_numero && (
+                          <span className="font-normal text-[#7a5b16]">
+                            {" "}· Mesa {pedido.mesa_numero}
+                            {pedido.cliente_nome ? ` · ${pedido.cliente_nome}` : ""}
+                          </span>
+                        )}
                       </p>
                       <p className="text-xs text-[#8b968a]">
                         {formatoData.format(new Date(pedido.criado_em))}
@@ -165,8 +172,18 @@ export default async function PedidosPage({ searchParams }) {
                           "bg-[#f6f4ee] text-[#1c2a1f]"
                         }`}
                       >
-                        {NOMES_STATUS[pedido.status] ?? pedido.status}
+                        {pedido.mesa_numero && pedido.status === "aberto"
+                          ? "Mesa aberta"
+                          : NOMES_STATUS[pedido.status] ?? pedido.status}
                       </span>
+                      {pedido.mesa_numero && pedido.status === "aberto" && (
+                        <Link
+                          href={`/painel/mesas/${pedido.mesa_numero}`}
+                          className="ml-2 text-xs font-semibold text-[#1f6f3e] underline"
+                        >
+                          Ir para a mesa
+                        </Link>
+                      )}
                     </div>
                     <div className="text-right">
                       <p className="text-sm font-bold text-[#1c2a1f]">

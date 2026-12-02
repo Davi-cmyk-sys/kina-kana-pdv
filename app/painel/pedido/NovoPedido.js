@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { criarPedido } from "./actions";
+import {
+  lancarItensMesa,
+  removerItemMesa,
+  fecharMesa,
+  cancelarMesa,
+} from "../mesas/actions";
 import { formatarRecibo, imprimirLinhas } from "@/lib/impressora";
 import { FORMAS_PAGAMENTO, nomeDaForma } from "@/lib/formasPagamento";
 import { normalizarNome } from "@/lib/nomes";
@@ -50,7 +57,39 @@ function subtotalDoItem(item) {
   return item.preco * item.quantidade + totalAdicionais;
 }
 
-export default function NovoPedido({ categorias, produtos, combos, adicionais }) {
+// Itens do recibo a partir do carrinho (venda rápida) ou do que já foi
+// lançado na mesa.
+function itensDoRecibo(itens) {
+  return itens.map((item) =>
+    item.precoUnitario !== undefined
+      ? {
+          nome: item.nome,
+          quantidade: item.quantidade,
+          precoTotal: item.precoUnitario * item.quantidade,
+          escolhas: item.escolhas,
+          adicionais: item.adicionais,
+        }
+      : {
+          nome: item.nome,
+          quantidade: item.quantidade,
+          precoTotal: item.preco * item.quantidade,
+          escolhas: item.escolhas?.map((e) => e.produtoNome).filter(Boolean),
+          adicionais: item.adicionaisSelecionados,
+        }
+  );
+}
+
+// "mesa" só vem preenchido na tela de uma mesa aberta: aí o carrinho vira
+// "novos itens" (lançados na mesa) e a cobrança é sobre o que já está na mesa.
+export default function NovoPedido({
+  categorias,
+  produtos,
+  combos,
+  adicionais,
+  mesa = null,
+}) {
+  const router = useRouter();
+  const modoMesa = Boolean(mesa);
   const abas = useMemo(() => {
     const listaAbas = categorias.map((c) => ({
       chave: String(c.id),
@@ -98,6 +137,12 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
   const carrinhoRef = useRef(null);
   const buscaRef = useRef(null);
   const [carrinhoVisivel, setCarrinhoVisivel] = useState(false);
+
+  // ---------- só na mesa ----------
+  const [fechandoConta, setFechandoConta] = useState(false);
+  const [confirmandoRemocao, setConfirmandoRemocao] = useState(null); // id do item
+  const [cancelandoMesa, setCancelandoMesa] = useState(false);
+  const [motivoCancelamento, setMotivoCancelamento] = useState("");
 
   // ---------- busca por código ou nome ----------
   const [busca, setBusca] = useState("");
@@ -250,7 +295,11 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
     (soma, item) => soma + subtotalDoItem(item),
     0
   );
-  const total = Math.max(subtotalGeral - (descontoAplicado?.valor ?? 0), 0);
+  // Na mesa, a cobrança é sobre o que já foi lançado (o carrinho são só os
+  // itens novos, que ainda vão ser lançados).
+  const baseCobranca = modoMesa ? mesa.subtotal : subtotalGeral;
+  const total = Math.max(baseCobranca - (descontoAplicado?.valor ?? 0), 0);
+  const mostrarCobranca = !modoMesa || (fechandoConta && !carrinho.length);
 
   function aplicarDesconto() {
     setErroDesconto(null);
@@ -259,7 +308,7 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
       setErroDesconto("Digite um valor de desconto maior que zero.");
       return;
     }
-    if (valor > subtotalGeral) {
+    if (valor > baseCobranca) {
       setErroDesconto("O desconto não pode ser maior que o subtotal.");
       return;
     }
@@ -347,8 +396,141 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
     return () => window.removeEventListener("keydown", aoTeclar);
   }, [confirmacao]);
 
+  function lancarNaMesa() {
+    if (enviandoRef.current || pending || !carrinho.length || !modoMesa) return;
+    enviandoRef.current = true;
+    setMensagem(null);
+    const itensEnviados = carrinho;
+    const unidades = itensEnviados.reduce((s, i) => s + i.quantidade, 0);
+    startTransition(async () => {
+      try {
+        const resultado = await lancarItensMesa({
+          pedidoId: mesa.pedidoId,
+          numeroMesa: mesa.numero,
+          itens: itensEnviados,
+        });
+        if (resultado?.erro) {
+          setMensagem({ tipo: "erro", texto: resultado.erro });
+          return;
+        }
+        setCarrinho([]);
+        setFechandoConta(false);
+        setMensagem({
+          tipo: "sucesso",
+          texto: `✓ ${unidades} ${unidades === 1 ? "item lançado" : "itens lançados"} na Mesa ${mesa.numero}.`,
+        });
+      } catch (err) {
+        setMensagem({
+          tipo: "erro",
+          texto:
+            "Não foi possível lançar agora (verifique a internet) e tente de novo: " +
+            (err?.message ?? String(err)),
+        });
+      } finally {
+        enviandoRef.current = false;
+      }
+    });
+  }
+
+  function removerDaMesa(item) {
+    if (enviandoRef.current || pending) return;
+    if (confirmandoRemocao !== item.id) {
+      setConfirmandoRemocao(item.id);
+      return;
+    }
+    enviandoRef.current = true;
+    setMensagem(null);
+    startTransition(async () => {
+      try {
+        const resultado = await removerItemMesa({
+          itemId: item.id,
+          numeroMesa: mesa.numero,
+        });
+        if (resultado?.erro) {
+          setMensagem({ tipo: "erro", texto: resultado.erro });
+          return;
+        }
+        setConfirmandoRemocao(null);
+        removerDesconto();
+        setMensagem({ tipo: "sucesso", texto: `${item.nome} removido da mesa.` });
+      } catch (err) {
+        setMensagem({
+          tipo: "erro",
+          texto: "Não foi possível remover agora: " + (err?.message ?? String(err)),
+        });
+      } finally {
+        enviandoRef.current = false;
+      }
+    });
+  }
+
+  function confirmarCancelamentoMesa() {
+    if (enviandoRef.current || pending) return;
+    if (mesa.itens.length > 0 && !motivoCancelamento.trim()) {
+      setMensagem({ tipo: "erro", texto: "Diga o motivo do cancelamento." });
+      return;
+    }
+    enviandoRef.current = true;
+    setMensagem(null);
+    startTransition(async () => {
+      try {
+        const resultado = await cancelarMesa({
+          pedidoId: mesa.pedidoId,
+          numeroMesa: mesa.numero,
+          motivo: motivoCancelamento,
+        });
+        if (resultado?.erro) {
+          setMensagem({ tipo: "erro", texto: resultado.erro });
+          return;
+        }
+        router.push(
+          "/painel/mesas?sucesso=" +
+            encodeURIComponent(`Mesa ${mesa.numero} cancelada.`)
+        );
+      } catch (err) {
+        setMensagem({
+          tipo: "erro",
+          texto: "Não foi possível cancelar agora: " + (err?.message ?? String(err)),
+        });
+      } finally {
+        enviandoRef.current = false;
+      }
+    });
+  }
+
+  async function imprimirContaDaMesa() {
+    if (!modoMesa) return;
+    setImprimindo(true);
+    setMensagem(null);
+    try {
+      await imprimirLinhas(
+        formatarRecibo({
+          numeroSenha: mesa.numeroSenha,
+          dataHora: new Date().toISOString(),
+          itens: itensDoRecibo(mesa.itens),
+          subtotal: mesa.subtotal,
+          desconto: 0,
+          total: mesa.subtotal,
+          mesa: { numero: mesa.numero, cliente: mesa.cliente },
+          contaParcial: true,
+        })
+      );
+      setMensagem({ tipo: "sucesso", texto: "Conta enviada para a impressora." });
+    } catch (err) {
+      setMensagem({
+        tipo: "erro",
+        texto: "Erro ao imprimir: " + (err?.message ?? String(err)),
+      });
+    } finally {
+      setImprimindo(false);
+    }
+  }
+
   function finalizar() {
-    if (enviandoRef.current || pending || !carrinho.length) return;
+    if (enviandoRef.current || pending) return;
+    if (modoMesa ? carrinho.length > 0 || !mesa.itens.length : !carrinho.length) {
+      return;
+    }
     if (erroDivisao) {
       setMensagem({ tipo: "erro", texto: erroDivisao });
       return;
@@ -356,22 +538,29 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
     enviandoRef.current = true;
     setMensagem(null);
 
-    const itensEnviados = carrinho;
+    const itensEnviados = modoMesa ? mesa.itens : carrinho;
     const descontoEnviado = descontoAplicado;
     const partesEnviadas = partesPagamento;
-    const subtotalEnviado = subtotalGeral;
+    const subtotalEnviado = baseCobranca;
     const totalEnviado = total;
+    const pagamentoEnviado = {
+      formas: partesEnviadas.map((p) => ({ forma: p.forma, valor: p.valor })),
+      recebido: recebidoTexto || null,
+    };
 
     startTransition(async () => {
       try {
-        const resultado = await criarPedido({
-          itens: itensEnviados,
-          desconto: descontoEnviado,
-          pagamento: {
-            formas: partesEnviadas.map((p) => ({ forma: p.forma, valor: p.valor })),
-            recebido: recebidoTexto || null,
-          },
-        });
+        const resultado = modoMesa
+          ? await fecharMesa({
+              pedidoId: mesa.pedidoId,
+              desconto: descontoEnviado,
+              pagamento: pagamentoEnviado,
+            })
+          : await criarPedido({
+              itens: itensEnviados,
+              desconto: descontoEnviado,
+              pagamento: pagamentoEnviado,
+            });
         if (resultado?.erro) {
           setMensagem({ tipo: "erro", texto: resultado.erro });
           return;
@@ -379,19 +568,14 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
         const recibo = {
           numeroSenha: resultado.numeroSenha,
           dataHora: new Date().toISOString(),
-          itens: itensEnviados.map((item) => ({
-            nome: item.nome,
-            quantidade: item.quantidade,
-            precoTotal: item.preco * item.quantidade,
-            escolhas: item.escolhas?.map((e) => e.produtoNome).filter(Boolean),
-            adicionais: item.adicionaisSelecionados,
-          })),
-          subtotal: subtotalEnviado,
+          itens: itensDoRecibo(itensEnviados),
+          subtotal: resultado.subtotal ?? subtotalEnviado,
           desconto: descontoEnviado?.valor ?? 0,
           total: resultado.total ?? totalEnviado,
           formaPagamento: partesEnviadas[0].forma,
           pagamentos: resultado.pagamentos ?? partesEnviadas,
           troco: resultado.troco ?? 0,
+          mesa: modoMesa ? { numero: mesa.numero, cliente: mesa.cliente } : undefined,
         };
         setUltimoRecibo(recibo);
         setAvisoImpressao(null);
@@ -415,6 +599,10 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
   }
 
   function novoPedido() {
+    if (modoMesa) {
+      router.push("/painel/mesas");
+      return;
+    }
     setConfirmacao(null);
     setAvisoImpressao(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -613,10 +801,90 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
         className="h-fit scroll-mt-32 rounded-2xl border border-[#dcdfd2] bg-white p-4 shadow-sm lg:sticky lg:top-6"
       >
         <h2 className="text-sm font-bold uppercase tracking-wide text-[#1c2a1f]">
-          Pedido atual
+          {modoMesa ? `Mesa ${mesa.numero} · ${mesa.cliente}` : "Pedido atual"}
         </h2>
 
-        {ultimoRecibo && !confirmacao && (
+        {modoMesa && (
+          <div className="mt-3 rounded-xl bg-[#fdf3e0] p-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wide text-[#7a5b16]">
+                Já na mesa
+              </p>
+              <p className="text-base font-extrabold text-[#1c2a1f]">
+                {formatoMoeda.format(mesa.subtotal)}
+              </p>
+            </div>
+            {!mesa.itens.length ? (
+              <p className="mt-1 text-sm text-[#7a5b16]">
+                Nada lançado ainda.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-1.5">
+                {mesa.itens.map((item) => (
+                  <li key={item.id} className="text-sm text-[#1c2a1f]">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="flex-1">
+                        <strong>{item.quantidade}×</strong> {item.nome}
+                        {item.escolhas?.length > 0 && (
+                          <span className="block text-xs text-[#7a5b16]">
+                            {item.escolhas.join(", ")}
+                          </span>
+                        )}
+                        {item.adicionais?.length > 0 && (
+                          <span className="block text-xs text-[#7a5b16]">
+                            + {item.adicionais.map((a) => a.nome).join(", ")}
+                          </span>
+                        )}
+                      </span>
+                      <span className="whitespace-nowrap font-semibold">
+                        {formatoMoeda.format(item.subtotal)}
+                      </span>
+                    </div>
+                    {!fechandoConta && (
+                      <div className="mt-0.5 flex justify-end gap-2">
+                        {confirmandoRemocao === item.id ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmandoRemocao(null)}
+                              className="text-xs font-semibold text-[#5b6b5c] hover:underline"
+                            >
+                              Manter
+                            </button>
+                            <button
+                              type="button"
+                              disabled={pending}
+                              onClick={() => removerDaMesa(item)}
+                              className="text-xs font-bold text-[#b3432f] hover:underline disabled:opacity-50"
+                            >
+                              Confirmar remoção
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => removerDaMesa(item)}
+                            className="text-xs font-medium text-[#b3432f] hover:underline"
+                          >
+                            Remover
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {modoMesa && (
+          <p className="mt-4 text-xs font-bold uppercase tracking-wide text-[#1c2a1f]">
+            Novos itens
+          </p>
+        )}
+
+        {!modoMesa && ultimoRecibo && !confirmacao && (
           <button
             type="button"
             onClick={() => setConfirmacao(ultimoRecibo)}
@@ -627,8 +895,10 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
         )}
 
         {!carrinho.length ? (
-          <p className="mt-3 text-sm text-[#8b968a]">
-            Clique em um produto ou combo para adicionar aqui.
+          <p className={modoMesa ? "mt-1 text-sm text-[#8b968a]" : "mt-3 text-sm text-[#8b968a]"}>
+            {modoMesa
+              ? "Toque nos produtos para lançar mais itens nesta mesa."
+              : "Clique em um produto ou combo para adicionar aqui."}
           </p>
         ) : (
           <div className="mt-3 space-y-3">
@@ -701,6 +971,8 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
           </div>
         )}
 
+        {mostrarCobranca && (
+          <>
         {/* Desconto — livre, sem senha de gerente. O master é avisado
             depois de qualquer pedido com desconto. */}
         <details className="mt-4 rounded-lg border border-[#dcdfd2] p-3">
@@ -772,7 +1044,7 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
         <div className="mt-4 space-y-1 text-sm">
           <div className="flex items-center justify-between text-[#5b6b5c]">
             <span>Subtotal</span>
-            <span>{formatoMoeda.format(subtotalGeral)}</span>
+            <span>{formatoMoeda.format(baseCobranca)}</span>
           </div>
           {descontoAplicado && (
             <div className="flex items-center justify-between text-[#b3432f]">
@@ -930,6 +1202,15 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
             </div>
           )}
         </div>
+          </>
+        )}
+
+        {modoMesa && carrinho.length > 0 && (
+          <div className="mt-4 flex items-center justify-between text-base font-bold text-[#1c2a1f]">
+            <span>Novos itens</span>
+            <span>{formatoMoeda.format(subtotalGeral)}</span>
+          </div>
+        )}
 
         {mensagem && (
           <div
@@ -945,20 +1226,136 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={!carrinho.length || pending || Boolean(erroDivisao)}
-          onClick={finalizar}
-          className="mt-4 w-full rounded-lg bg-[#1f6f3e] px-4 py-3 text-lg font-bold text-white transition hover:bg-[#195c33] disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {pending
-            ? "Finalizando..."
-            : `Finalizar pedido — ${formatoMoeda.format(total)}`}
-        </button>
+        {!modoMesa ? (
+          <button
+            type="button"
+            disabled={!carrinho.length || pending || Boolean(erroDivisao)}
+            onClick={finalizar}
+            className="mt-4 w-full rounded-lg bg-[#1f6f3e] px-4 py-3 text-lg font-bold text-white transition hover:bg-[#195c33] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {pending
+              ? "Finalizando..."
+              : `Finalizar pedido — ${formatoMoeda.format(total)}`}
+          </button>
+        ) : carrinho.length > 0 ? (
+          <button
+            type="button"
+            disabled={pending}
+            onClick={lancarNaMesa}
+            className="mt-4 w-full rounded-lg bg-[#1f6f3e] px-4 py-3 text-lg font-bold text-white transition hover:bg-[#195c33] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {pending
+              ? "Lançando..."
+              : `Lançar na mesa — ${formatoMoeda.format(subtotalGeral)}`}
+          </button>
+        ) : fechandoConta ? (
+          <>
+            <button
+              type="button"
+              disabled={pending || Boolean(erroDivisao) || !mesa.itens.length}
+              onClick={finalizar}
+              className="mt-4 w-full rounded-lg bg-[#1f6f3e] px-4 py-3 text-lg font-bold text-white transition hover:bg-[#195c33] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {pending
+                ? "Fechando..."
+                : `Confirmar pagamento — ${formatoMoeda.format(total)}`}
+            </button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                setFechandoConta(false);
+                setMensagem(null);
+              }}
+              className="mt-2 w-full rounded-lg border border-[#dcdfd2] px-4 py-2 text-sm font-semibold text-[#1c2a1f] hover:bg-[#f6f4ee]"
+            >
+              ← Voltar sem fechar
+            </button>
+          </>
+        ) : mesa.itens.length > 0 ? (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setFechandoConta(true);
+                setConfirmandoRemocao(null);
+                setMensagem(null);
+              }}
+              className="mt-4 w-full rounded-lg bg-[#1f6f3e] px-4 py-3 text-lg font-bold text-white transition hover:bg-[#195c33]"
+            >
+              💳 Fechar conta — {formatoMoeda.format(mesa.subtotal)}
+            </button>
+            <button
+              type="button"
+              disabled={imprimindo}
+              onClick={imprimirContaDaMesa}
+              className="mt-2 w-full rounded-lg border border-[#1f6f3e] px-4 py-2 text-sm font-semibold text-[#1f6f3e] transition hover:bg-[#f6f4ee] disabled:opacity-50"
+            >
+              {imprimindo ? "Imprimindo..." : "🖨️ Imprimir conta para conferência"}
+            </button>
+          </>
+        ) : null}
+
+        {modoMesa && !fechandoConta && (
+          <div className="mt-4 border-t border-[#eceae0] pt-3">
+            {!cancelandoMesa ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelandoMesa(true);
+                  setMensagem(null);
+                }}
+                className="text-xs font-medium text-[#b3432f] hover:underline"
+              >
+                Cancelar esta mesa
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[#8a3320]">
+                  {mesa.itens.length
+                    ? "Cancelar a mesa tira todos os itens dela e devolve ao estoque. O master é avisado."
+                    : "A mesa volta a ficar livre."}
+                </p>
+                {mesa.itens.length > 0 && (
+                  <input
+                    type="text"
+                    value={motivoCancelamento}
+                    onChange={(e) => setMotivoCancelamento(e.target.value)}
+                    className={campoClasse}
+                    placeholder="Motivo (ex: cliente foi embora)"
+                    aria-label="Motivo do cancelamento"
+                  />
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={confirmarCancelamentoMesa}
+                    className="rounded-lg bg-[#b3432f] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Confirmar cancelamento
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCancelandoMesa(false);
+                      setMotivoCancelamento("");
+                    }}
+                    className="rounded-lg border border-[#dcdfd2] px-3 py-1.5 text-xs font-semibold text-[#1c2a1f]"
+                  >
+                    Voltar
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Barra do carrinho no celular (o carrinho fica lá embaixo) */}
-      {carrinho.length > 0 && !confirmacao && !carrinhoVisivel && (
+      {(carrinho.length > 0 || (modoMesa && mesa.itens.length > 0)) &&
+        !confirmacao &&
+        !carrinhoVisivel && (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#dcdfd2] bg-white/95 p-3 shadow-[0_-4px_12px_rgba(0,0,0,0.08)] backdrop-blur lg:hidden">
           <button
             type="button"
@@ -967,12 +1364,28 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
             }
             className="flex w-full items-center justify-between rounded-xl bg-[#1f6f3e] px-4 py-3 text-white"
           >
-            <span className="text-sm font-semibold">
-              🛒 {quantidadeItens} {quantidadeItens === 1 ? "item" : "itens"}
-            </span>
-            <span className="text-base font-bold">
-              {formatoMoeda.format(total)} · Ver pedido ↓
-            </span>
+            {modoMesa && !carrinho.length ? (
+              <>
+                <span className="text-sm font-semibold">
+                  Mesa {mesa.numero} · {formatoMoeda.format(mesa.subtotal)}
+                </span>
+                <span className="text-base font-bold">Fechar conta ↓</span>
+              </>
+            ) : (
+              <>
+                <span className="text-sm font-semibold">
+                  🛒 {quantidadeItens}{" "}
+                  {modoMesa
+                    ? quantidadeItens === 1 ? "novo" : "novos"
+                    : quantidadeItens === 1 ? "item" : "itens"}
+                </span>
+                <span className="text-base font-bold">
+                  {modoMesa
+                    ? `${formatoMoeda.format(subtotalGeral)} · Lançar ↓`
+                    : `${formatoMoeda.format(total)} · Ver pedido ↓`}
+                </span>
+              </>
+            )}
           </button>
         </div>
       )}
@@ -996,8 +1409,13 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
               id="titulo-confirmacao"
               className="mt-3 text-sm font-bold uppercase tracking-wide text-[#1f6f3e]"
             >
-              Pedido pago com sucesso
+              {confirmacao.mesa
+                ? `Mesa ${confirmacao.mesa.numero} paga com sucesso`
+                : "Pedido pago com sucesso"}
             </p>
+            {confirmacao.mesa?.cliente && (
+              <p className="text-sm text-[#5b6b5c]">{confirmacao.mesa.cliente}</p>
+            )}
             <p className="mt-1 text-5xl font-extrabold text-[#1c2a1f]">
               Nº {confirmacao.numeroSenha}
             </p>
@@ -1080,7 +1498,7 @@ export default function NovoPedido({ categorias, produtos, combos, adicionais })
               onClick={novoPedido}
               className="mt-4 w-full rounded-xl bg-[#1f6f3e] px-4 py-3 text-lg font-bold text-white transition hover:bg-[#195c33]"
             >
-              Novo pedido
+              {modoMesa ? "Voltar às mesas" : "Novo pedido"}
             </button>
           </div>
         </div>

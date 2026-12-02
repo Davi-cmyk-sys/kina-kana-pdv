@@ -330,6 +330,14 @@ export default async function GraficosPage({ searchParams }) {
           em{" "}
           <Link href="/painel/produtos" className="font-semibold underline">
             Cardápio → Editar produto → Custo
+          </Link>{" "}
+          ou monte a ficha técnica em{" "}
+          <Link href="/painel/estoque" className="font-semibold underline">
+            Estoque
+          </Link>{" "}
+          e lance o valor pago em{" "}
+          <Link href="/painel/insumos" className="font-semibold underline">
+            Entrada de Insumos
           </Link>
           .
         </div>

@@ -77,7 +77,9 @@ export default async function EstoquePage({ searchParams }) {
     supabase
       .from("movimentacoes_estoque")
       .select("ingrediente_id, quantidade")
-      .eq("tipo", "entrada"),
+      // entradas + os ajustes de "entrada desfeita" (negativos), que ficam
+      // ligados à entrada original
+      .or("tipo.eq.entrada,entrada_id.not.is.null"),
     supabase
       .from("itens_pedido")
       .select("produto_id, quantidade")

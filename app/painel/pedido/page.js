@@ -1,6 +1,8 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { obterSessao } from "@/lib/sessao";
 import { temAcesso } from "@/lib/permissoes";
+import { carregarCardapio } from "@/lib/cardapio";
 import NovoPedido from "./NovoPedido";
 
 export default async function PedidoPage() {
@@ -20,75 +22,26 @@ export default async function PedidoPage() {
     redirect("/painel");
   }
 
-  // Consultas independentes saem todas ao mesmo tempo (uma ida ao banco
-  // em vez de várias seguidas).
-  const [
-    { data: categorias },
-    { data: produtos },
-    { data: adicionais },
-    { data: combosBrutos },
-    { data: itensCombo },
-  ] = await Promise.all([
-    supabase
-      .from("categorias")
-      .select("id, nome, icone")
-      .order("ordem", { ascending: true }),
-    supabase
-      .from("produtos")
-      .select("id, codigo, nome, descricao, preco, imagem, categoria_id, disponivel")
-      .eq("disponivel", true)
-      .order("codigo", { ascending: true }),
-    supabase
-      .from("adicionais")
-      .select("id, nome, preco, ativo")
-      .eq("ativo", true)
-      .order("nome", { ascending: true }),
-    supabase
-      .from("combos")
-      .select("id, nome, preco, imagem, ativo")
-      .eq("ativo", true)
-      .order("nome", { ascending: true }),
-    supabase
-      .from("combo_itens")
-      .select(
-        "id, combo_id, quantidade, rotulo, produto_id, produtos(nome), categoria_id, categorias(nome, icone)"
-      ),
-  ]);
-
-  // Monta cada combo já com a lista dos itens dele (pra não precisar de
-  // outra chamada ao banco no navegador).
-  const combos = (combosBrutos ?? []).map((combo) => ({
-    id: combo.id,
-    nome: combo.nome,
-    preco: combo.preco,
-    imagem: combo.imagem,
-    itens: (itensCombo ?? [])
-      .filter((item) => item.combo_id === combo.id)
-      .map((item) => ({
-        id: item.id,
-        quantidade: item.quantidade,
-        rotulo: item.rotulo,
-        produtoId: item.produto_id,
-        produtoNome: item.produtos?.nome ?? null,
-        categoriaId: item.categoria_id,
-        categoriaNome: item.categorias?.nome ?? null,
-        categoriaIcone: item.categorias?.icone ?? null,
-      })),
-  }));
+  const { categorias, produtos, adicionais, combos } =
+    await carregarCardapio(supabase);
 
   return (
     <div className="mx-auto max-w-5xl">
-      <h1 className="text-2xl font-bold text-[#1c2a1f]">Novo Pedido</h1>
+      <h1 className="text-2xl font-bold text-[#1c2a1f]">Venda rápida</h1>
       <p className="mt-1 text-sm text-[#5b6b5c]">
-        Clique nos produtos ou combos para montar o pedido. Adicione
-        adicionais em cada item e, se precisar, aplique um desconto direto.
+        Venda de balcão, paga na hora. Para cliente que vai sentar e pedir aos
+        poucos, use{" "}
+        <Link href="/painel/mesas" className="font-semibold text-[#1f6f3e] underline">
+          Mesas
+        </Link>
+        .
       </p>
 
       <NovoPedido
-        categorias={categorias ?? []}
-        produtos={produtos ?? []}
+        categorias={categorias}
+        produtos={produtos}
         combos={combos}
-        adicionais={adicionais ?? []}
+        adicionais={adicionais}
       />
     </div>
   );

@@ -36,7 +36,8 @@ export default async function PainelPage() {
 
       <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
         {secoes.map((secao) => {
-          const principal = secao.href === "/painel/pedido";
+          const principal =
+            secao.href === "/painel/pedido" || secao.href === "/painel/mesas";
           return (
             <Link
               key={secao.href}
